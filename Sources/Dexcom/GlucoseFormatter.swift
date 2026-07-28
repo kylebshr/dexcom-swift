@@ -15,8 +15,13 @@ public struct GlucoseFormatter: FormatStyle, Sendable {
 
     public let unit: Unit
 
-    public init(unit: Unit) {
+    /// Whether out-of-range sentinel values are formatted as "Low"/"Hi"
+    /// instead of numbers. Defaults to `true`.
+    public let usesOutOfRangeText: Bool
+
+    public init(unit: Unit, usesOutOfRangeText: Bool = true) {
         self.unit = unit
+        self.usesOutOfRangeText = usesOutOfRangeText
     }
 
     public func format(_ value: Int) -> String {
@@ -25,12 +30,14 @@ public struct GlucoseFormatter: FormatStyle, Sendable {
         // 401 means above range. These aren't real numbers, so display them as
         // "Low"/"Hi" regardless of unit. The casing assumes the caller applies
         // small caps (e.g. SwiftUI's `.lowercaseSmallCaps()`) at display time.
-        if value <= .lowestGlucoseValue {
-            return "Low"
-        }
+        if usesOutOfRangeText {
+            if value <= .lowestGlucoseValue {
+                return "Low"
+            }
 
-        if value >= .highestGlucoseValue {
-            return "Hi"
+            if value >= .highestGlucoseValue {
+                return "Hi"
+            }
         }
 
         switch unit {
@@ -43,7 +50,7 @@ public struct GlucoseFormatter: FormatStyle, Sendable {
 }
 
 public extension FormatStyle where Self == GlucoseFormatter {
-    static func glucose(_ unit: GlucoseFormatter.Unit) -> Self {
-        GlucoseFormatter(unit: unit)
+    static func glucose(_ unit: GlucoseFormatter.Unit, usesOutOfRangeText: Bool = true) -> Self {
+        GlucoseFormatter(unit: unit, usesOutOfRangeText: usesOutOfRangeText)
     }
 }
