@@ -29,4 +29,15 @@ final class GlucoseFormatterTests: XCTestCase {
         // 400 is the highest real reading and should format normally.
         XCTAssertEqual(400.formatted(.glucose(.mgdl)), "400")
     }
+
+    func test_withoutOutOfRangeText() throws {
+        XCTAssertEqual(39.formatted(.glucose(.mgdl, usesOutOfRangeText: false)), "39")
+        XCTAssertEqual(38.formatted(.glucose(.mgdl, usesOutOfRangeText: false)), "38")
+        XCTAssertEqual(401.formatted(.glucose(.mgdl, usesOutOfRangeText: false)), "401")
+        XCTAssertEqual(402.formatted(.glucose(.mgdl, usesOutOfRangeText: false)), "402")
+        XCTAssertEqual(39.formatted(.glucose(.mmolL, usesOutOfRangeText: false)), "2.2")
+        XCTAssertEqual(401.formatted(.glucose(.mmolL, usesOutOfRangeText: false)), "22.3")
+        // In-range values are unaffected.
+        XCTAssertEqual(100.formatted(.glucose(.mgdl, usesOutOfRangeText: false)), "100")
+    }
 }
