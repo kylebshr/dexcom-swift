@@ -1,6 +1,6 @@
 //
-//  File.swift
-//  
+//  GlucoseFormatter.swift
+//  CGMKit
 //
 //  Created by Kyle Bashour on 5/7/24.
 //
@@ -25,9 +25,9 @@ public struct GlucoseFormatter: FormatStyle, Sendable {
     }
 
     public func format(_ value: Int) -> String {
-        // The Share API reports sentinel values when a reading is outside the
-        // sensor's measurable range (40–400 mg/dL): 39 means below range and
-        // 401 means above range. These aren't real numbers, so display them as
+        // Readings outside the sensor's measurable range (40–400 mg/dL) are
+        // represented with sentinel values: 39 means below range and 401 means
+        // above range. These aren't real numbers, so display them as
         // "Low"/"Hi" regardless of unit. The casing assumes the caller applies
         // small caps (e.g. SwiftUI's `.lowercaseSmallCaps()`) at display time.
         if usesOutOfRangeText {

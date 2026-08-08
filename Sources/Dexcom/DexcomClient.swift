@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import CGMKit
 
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -121,11 +122,11 @@ public actor DexcomClient {
             return try JSONDecoder().decode(Response.self, from: data)
         } catch let decodingError {
             if var dexcomError = try? JSONDecoder().decode(DexcomError.self, from: data) {
-                dexcomError.httpResponse = DexcomHTTPResponse(response: response)
+                dexcomError.httpResponse = HTTPResponseMetadata(response: response)
                 throw dexcomError
             }
 
-            throw DexcomDecodingError(error: decodingError, body: data, response: response)
+            throw ResponseDecodingError(error: decodingError, body: data, response: response)
         }
     }
 

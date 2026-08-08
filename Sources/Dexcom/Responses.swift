@@ -1,24 +1,14 @@
 //
-//  GlucoseReading.swift
+//  Responses.swift
 //  Dexcom
 //
 //  Created by Kyle Bashour on 4/1/24.
 //
 
 import Foundation
+import CGMKit
 
-public struct GlucoseReading: Codable, Hashable, Sendable {
-    public var value: Int
-    public var trend: TrendDirection
-    public var date: Date
-
-    public init(value: Int, trend: TrendDirection, date: Date) {
-        self.value = value
-        self.trend = trend
-        self.date = date
-    }
-}
-
+/// The Share API's wire representation of a glucose reading.
 struct _GlucoseReading: Codable, Sendable {
     var value: Int
     var trend: TrendDirection

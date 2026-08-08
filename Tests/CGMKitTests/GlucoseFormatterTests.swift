@@ -1,5 +1,5 @@
 import XCTest
-@testable import Dexcom
+@testable import CGMKit
 
 final class GlucoseFormatterTests: XCTestCase {
     func test_mgdl() throws {
