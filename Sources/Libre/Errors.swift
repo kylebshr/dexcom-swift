@@ -45,7 +45,13 @@ public struct LibreError: Error, Sendable {
 
     /// Whether this error indicates the session is no longer valid, as
     /// opposed to a transient failure like rate limiting.
-    var isAuthenticationFailure: Bool {
+    public var isAuthenticationFailure: Bool {
         httpResponse?.statusCode == 401 || status == .notAuthenticatedStatus
+    }
+
+    /// Whether this error indicates rate limiting. The API uses both the
+    /// standard 429 and the nonstandard 430 status code for this.
+    public var isRateLimited: Bool {
+        httpResponse?.statusCode == 429 || httpResponse?.statusCode == 430
     }
 }
