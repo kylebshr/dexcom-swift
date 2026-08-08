@@ -157,7 +157,7 @@ struct _GlucoseItem: Decodable, Sendable {
 
 // DateFormatter is documented to be thread-safe, so a shared instance is safe
 // to use from concurrent decodes.
-private nonisolated(unsafe) let timestampFormatter: DateFormatter = {
+private let timestampFormatter: DateFormatter = {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
     formatter.timeZone = TimeZone(identifier: "GMT")

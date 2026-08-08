@@ -28,4 +28,10 @@ public struct DexcomError: Codable, Error, Sendable {
         case code = "Code"
         case message = "Message"
     }
+
+    /// Whether this error indicates the session is no longer valid, as
+    /// opposed to a transient failure like rate limiting.
+    public var indicatesInvalidSession: Bool {
+        code == .sessionIdNotFound || code == .sessionNotValid
+    }
 }

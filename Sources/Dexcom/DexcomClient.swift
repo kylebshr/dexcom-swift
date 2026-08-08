@@ -14,66 +14,66 @@ import FoundationNetworking
 
 public enum DexcomClientError: Error, Sendable {
     case failedToBuildURL
-    case noAccountID
-    case noSessionID
+    case noSession
     case noUsernameOrPassword
 }
 
-public protocol DexcomClientDelegate: AnyObject, Sendable {
-    func didUpdateAccountID(_ accountID: UUID)
-    func didUpdateSessionID(_ sessionID: UUID)
+/// A Dexcom Share session, returned by ``DexcomClient/createSession()``.
+///
+/// Persist this (it's `Codable`) and pass it back to
+/// ``DexcomClient/init(username:password:existingSession:accountLocation:transport:onSessionChange:)``
+/// to avoid authenticating on every launch.
+public struct DexcomSession: Codable, Hashable, Sendable {
+    public var accountID: UUID
+    public var sessionID: UUID
+
+    public init(accountID: UUID, sessionID: UUID) {
+        self.accountID = accountID
+        self.sessionID = sessionID
+    }
 }
 
-public actor DexcomClient {
+/// A client for the Dexcom Share API.
+///
+/// Requires a Dexcom account with the Share feature enabled and at least one
+/// follower.
+public actor DexcomClient: GlucoseClient {
     private let username: String?
     private let password: String?
     private let location: AccountLocation
+    private let transport: any HTTPTransport
+    private let onSessionChange: (@Sendable (DexcomSession) -> Void)?
 
-    private var accountID: UUID?
-    private var sessionID: UUID?
-
-    public weak var delegate: DexcomClientDelegate?
-
-    public func setDelegate(_ delegate: DexcomClientDelegate?) {
-        self.delegate = delegate
-    }
+    private var session: DexcomSession?
 
     public init(
         username: String?,
         password: String?,
-        existingAccountID: UUID? = nil,
-        existingSessionID: UUID? = nil,
-        accountLocation: AccountLocation
+        existingSession: DexcomSession? = nil,
+        accountLocation: AccountLocation,
+        transport: any HTTPTransport = URLSessionTransport(),
+        onSessionChange: (@Sendable (DexcomSession) -> Void)? = nil
     ) {
         self.username = username
         self.password = password
+        self.session = existingSession
         self.location = accountLocation
-        self.accountID = existingAccountID
-        self.sessionID = existingSessionID
+        self.transport = transport
+        self.onSessionChange = onSessionChange
     }
 
+    public func getGlucoseReadings() async throws -> [GlucoseReading] {
+        try await getGlucoseReadings(duration: .maxGlucoseDuration, maxCount: .maxGlucoseCount)
+    }
+
+    /// Readings for the given duration, sorted by date with the oldest
+    /// first. New readings arrive roughly every 5 minutes.
     public func getGlucoseReadings(
         duration: Measurement<UnitDuration> = .maxGlucoseDuration,
         maxCount: Int = .maxGlucoseCount
     ) async throws -> [GlucoseReading] {
-        do {
-            try validateSessionID()
-            return try await _getGlucoseReadings(duration: duration, maxCount: maxCount).map {
-                GlucoseReading(
-                    value: $0.value,
-                    trend: $0.trend,
-                    date: $0.date
-                )
-            }
-        } catch {
-            _ = try await createSession()
-            return try await _getGlucoseReadings(duration: duration, maxCount: maxCount).map {
-                GlucoseReading(
-                    value: $0.value,
-                    trend: $0.trend,
-                    date: $0.date
-                )
-            }
+        try await withSession {
+            try await self.readings(duration: duration, maxCount: maxCount)
         }
     }
 
@@ -83,6 +83,90 @@ public actor DexcomClient {
 
     public func getCurrentGlucoseReading() async throws -> GlucoseReading? {
         try await getGlucoseReadings(duration: .init(value: 10, unit: .minutes), maxCount: 1).last
+    }
+
+    @discardableResult
+    public func createSession() async throws -> DexcomSession {
+        let accountID = try await getAccountID()
+        let sessionID = try await getSessionID(accountID: accountID)
+        let session = DexcomSession(accountID: accountID, sessionID: sessionID)
+
+        self.session = session
+        onSessionChange?(session)
+
+        return session
+    }
+
+    /// Runs `operation` with a valid session, creating one first if needed,
+    /// or retrying once with a fresh session if the API rejects the current
+    /// one. Other failures — network errors, rate limits — propagate without
+    /// touching the session, since re-authenticating can't fix them and adds
+    /// load to endpoints that Dexcom rate limits aggressively.
+    private func withSession<Value: Sendable>(
+        _ operation: () async throws -> Value
+    ) async throws -> Value {
+        if session != nil {
+            do {
+                return try await operation()
+            } catch let error as DexcomError where error.indicatesInvalidSession {
+                // Fall through and retry with a fresh session.
+            }
+        }
+
+        try await createSession()
+        return try await operation()
+    }
+
+    private func readings(
+        duration: Measurement<UnitDuration>,
+        maxCount: Int
+    ) async throws -> [GlucoseReading] {
+        guard let session else {
+            throw DexcomClientError.noSession
+        }
+
+        let readings: [_GlucoseReading] = try await post(
+            endpoint: .readingsEndpoint,
+            params: [
+                "sessionId": session.sessionID.uuidString,
+                "minutes": String(Int(duration.converted(to: .minutes).value)),
+                "maxCount": String(maxCount),
+            ]
+        )
+
+        return readings
+            .map { GlucoseReading(value: $0.value, trend: $0.trend, date: $0.date) }
+            .sorted { $0.date < $1.date }
+    }
+
+    private func getAccountID() async throws -> UUID {
+        guard let username, let password else {
+            throw DexcomClientError.noUsernameOrPassword
+        }
+
+        return try await post(
+            endpoint: .authenticateEndpoint,
+            body: GetAccountIDParams(
+                accountName: username,
+                password: password,
+                applicationId: location.appID
+            )
+        )
+    }
+
+    private func getSessionID(accountID: UUID) async throws -> UUID {
+        guard let password else {
+            throw DexcomClientError.noUsernameOrPassword
+        }
+
+        return try await post(
+            endpoint: .loginEndpoint,
+            body: GetSessionIDParams(
+                accountId: accountID,
+                password: password,
+                applicationId: location.appID
+            )
+        )
     }
 
     private func post<Body: Encodable & Sendable, Response: Decodable & Sendable>(
@@ -116,7 +200,7 @@ public actor DexcomClient {
             request.httpBody = try JSONEncoder().encode(body)
         }
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await transport.data(for: request)
 
         do {
             return try JSONDecoder().decode(Response.self, from: data)
@@ -132,71 +216,5 @@ public actor DexcomClient {
 
     private func post<Response: Decodable & Sendable>(endpoint: String, params: [String: String]? = nil) async throws -> Response {
         try await post(endpoint: endpoint, params: params, body: Optional<String>.none)
-    }
-
-    private func getAccountID() async throws -> UUID {
-        guard let username, let password else {
-            throw DexcomClientError.noUsernameOrPassword
-        }
-
-        return try await post(
-            endpoint: .authenticateEndpoint,
-            body: GetAccountIDParams(
-                accountName: username,
-                password: password,
-                applicationId: location.appID
-            )
-        )
-    }
-
-    private func getSessionID() async throws -> UUID {
-        guard let accountID else {
-            throw DexcomClientError.noAccountID
-        }
-
-        guard let password else {
-            throw DexcomClientError.noUsernameOrPassword
-        }
-
-        return try await post(
-            endpoint: .loginEndpoint,
-            body: GetSessionIDParams(
-                accountId: accountID,
-                password: password,
-                applicationId: location.appID
-            )
-        )
-    }
-
-    public func createSession() async throws -> (accountID: UUID, sessionID: UUID) {
-        let accountID = try await getAccountID()
-        self.accountID = accountID
-        delegate?.didUpdateAccountID(accountID)
-
-        let sessionID = try await getSessionID()
-        self.sessionID = sessionID
-        delegate?.didUpdateSessionID(sessionID)
-
-        return (accountID, sessionID)
-    }
-
-    private func validateSessionID() throws {
-        if sessionID == nil {
-            throw DexcomClientError.noSessionID
-        }
-    }
-
-    private func _getGlucoseReadings(
-        duration: Measurement<UnitDuration>,
-        maxCount: Int
-    ) async throws -> [_GlucoseReading] {
-        try await post(
-            endpoint: .readingsEndpoint,
-            params: [
-                "sessionId": sessionID?.uuidString ?? "",
-                "minutes": String(Int(duration.converted(to: .minutes).value)),
-                "maxCount": String(maxCount),
-            ]
-        )
     }
 }

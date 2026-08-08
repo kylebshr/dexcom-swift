@@ -1,9 +1,9 @@
 import XCTest
 @testable import Libre
 
-final class LibreAuthenticationTests: XCTestCase {
+final class LibreSessionTests: XCTestCase {
     func test_hashedUserID() {
-        let authentication = LibreAuthentication(
+        let session = LibreSession(
             token: "token",
             expirationDate: .distantFuture,
             userID: "abc"
@@ -11,35 +11,36 @@ final class LibreAuthenticationTests: XCTestCase {
 
         // SHA-256("abc")
         XCTAssertEqual(
-            authentication.hashedUserID,
+            session.hashedUserID,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         )
     }
 
     func test_isExpired() {
-        var authentication = LibreAuthentication(
+        var session = LibreSession(
             token: "token",
             expirationDate: .distantFuture,
             userID: "abc"
         )
 
-        XCTAssertFalse(authentication.isExpired)
+        XCTAssertFalse(session.isExpired)
 
-        authentication.expirationDate = .distantPast
-        XCTAssertTrue(authentication.isExpired)
+        session.expirationDate = .distantPast
+        XCTAssertTrue(session.isExpired)
     }
 
     func test_roundTripsThroughCodable() throws {
-        let authentication = LibreAuthentication(
+        let session = LibreSession(
             token: "a.b.c",
             expirationDate: Date(timeIntervalSince1970: 1687236253),
             userID: "12345",
-            region: .germany
+            region: .germany,
+            patientID: "patient-1"
         )
 
-        let data = try JSONEncoder().encode(authentication)
-        let decoded = try JSONDecoder().decode(LibreAuthentication.self, from: data)
+        let data = try JSONEncoder().encode(session)
+        let decoded = try JSONDecoder().decode(LibreSession.self, from: data)
 
-        XCTAssertEqual(decoded, authentication)
+        XCTAssertEqual(decoded, session)
     }
 }

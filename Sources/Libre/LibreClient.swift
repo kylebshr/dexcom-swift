@@ -12,19 +12,14 @@ import Foundation
 import FoundationNetworking
 #endif
 
-public protocol LibreClientDelegate: AnyObject, Sendable {
-    func didUpdateAuthentication(_ authentication: LibreAuthentication)
-    func didUpdatePatientID(_ patientID: String)
-}
-
 /// A client for the LibreLinkUp API, which serves readings for FreeStyle
 /// Libre sensors shared with a LibreLinkUp follower account.
 ///
 /// Readings come from LibreLinkUp's sharing feature: the account logs in with
 /// its LibreLinkUp credentials and reads glucose data for a patient it
-/// follows. If no patient ID is provided, the account's first connection is
-/// used and reported via ``LibreClientDelegate/didUpdatePatientID(_:)``.
-public actor LibreClient {
+/// follows. If ``LibreSession/patientID`` isn't set, the account's first
+/// connection is used and reported through `onSessionChange`.
+public actor LibreClient: GlucoseClient {
     /// The LibreLinkUp app version sent with every request. The API rejects
     /// versions it considers outdated, so this may need to be overridden
     /// before a library update ships a newer default.
@@ -33,36 +28,48 @@ public actor LibreClient {
     private let email: String?
     private let password: String?
     private let version: String
+    private let transport: any HTTPTransport
+    private let onSessionChange: (@Sendable (LibreSession) -> Void)?
 
     private var region: LibreRegion?
-    private var authentication: LibreAuthentication?
+    private var session: LibreSession?
     private var patientID: String?
-
-    public weak var delegate: LibreClientDelegate?
-
-    public func setDelegate(_ delegate: LibreClientDelegate?) {
-        self.delegate = delegate
-    }
 
     public init(
         email: String?,
         password: String?,
-        existingAuthentication: LibreAuthentication? = nil,
-        existingPatientID: String? = nil,
+        existingSession: LibreSession? = nil,
         region: LibreRegion? = nil,
-        version: String = LibreClient.defaultVersion
+        version: String = LibreClient.defaultVersion,
+        transport: any HTTPTransport = URLSessionTransport(),
+        onSessionChange: (@Sendable (LibreSession) -> Void)? = nil
     ) {
         self.email = email
         self.password = password
-        self.authentication = existingAuthentication
-        self.patientID = existingPatientID
-        self.region = existingAuthentication?.region ?? region
+        self.session = existingSession
+        self.patientID = existingSession?.patientID
+        self.region = existingSession?.region ?? region
         self.version = version
+        self.transport = transport
+        self.onSessionChange = onSessionChange
+    }
+
+    /// Selects the patient to fetch readings for — one of the account's
+    /// connections from ``getConnections()``. Pass nil to go back to
+    /// selecting the account's first connection automatically.
+    public func setPatientID(_ patientID: String?) {
+        self.patientID = patientID
+
+        if var session {
+            session.patientID = patientID
+            self.session = session
+            onSessionChange?(session)
+        }
     }
 
     /// All available readings for the patient: roughly the last 12 hours at
-    /// 15-minute granularity, plus the latest reading. Sorted by date,
-    /// oldest first.
+    /// 15-minute granularity, plus the latest reading. Sorted by date with
+    /// the oldest first. New readings arrive roughly every minute.
     public func getGlucoseReadings() async throws -> [GlucoseReading] {
         let graph = try await getGraph()
         var readings = (graph.graphData ?? []).map(\.reading)
@@ -91,10 +98,10 @@ public actor LibreClient {
 
     /// The patients this account follows.
     public func getConnections() async throws -> [LibreConnection] {
-        try await withSession { authentication in
+        try await withSession { session in
             let response: LibreResponse<[_Connection]> = try await self.get(
                 endpoint: .connectionsEndpoint,
-                authentication: authentication
+                session: session
             )
 
             // The API returns an empty body rather than an empty array when
@@ -104,14 +111,14 @@ public actor LibreClient {
     }
 
     /// The patient's logbook: glucose events such as alarms and manual
-    /// scans. Sorted by date, oldest first.
+    /// scans. Sorted by date with the oldest first.
     public func getLogbook() async throws -> [GlucoseReading] {
         let patientID = try await resolvePatientID()
 
-        return try await withSession { authentication in
+        return try await withSession { session in
             let response: LibreResponse<[_GlucoseItem]> = try await self.get(
                 endpoint: "\(String.connectionsEndpoint)/\(patientID)/logbook",
-                authentication: authentication
+                session: session
             )
 
             return try response.requireData()
@@ -124,7 +131,7 @@ public actor LibreClient {
     /// redirects and accepting any pending terms-of-use or privacy-policy
     /// updates automatically.
     @discardableResult
-    public func createSession() async throws -> LibreAuthentication {
+    public func createSession() async throws -> LibreSession {
         guard let email, let password else {
             throw LibreClientError.noEmailOrPassword
         }
@@ -177,26 +184,27 @@ public actor LibreClient {
             )
         }
 
-        let authentication = LibreAuthentication(
+        let session = LibreSession(
             token: ticket.token,
             expirationDate: Date(timeIntervalSince1970: ticket.expires),
             userID: user.id,
-            region: region
+            region: region,
+            patientID: patientID
         )
 
-        self.authentication = authentication
-        delegate?.didUpdateAuthentication(authentication)
+        self.session = session
+        onSessionChange?(session)
 
-        return authentication
+        return session
     }
 
     private func getGraph() async throws -> _GraphData {
         let patientID = try await resolvePatientID()
 
-        return try await withSession { authentication in
+        return try await withSession { session in
             let response: LibreResponse<_GraphData> = try await self.get(
                 endpoint: "\(String.connectionsEndpoint)/\(patientID)/graph",
-                authentication: authentication
+                session: session
             )
 
             return try response.requireData()
@@ -212,21 +220,21 @@ public actor LibreClient {
             throw LibreClientError.noConnections
         }
 
-        patientID = connection.patientID
-        delegate?.didUpdatePatientID(connection.patientID)
+        setPatientID(connection.patientID)
 
         return connection.patientID
     }
 
     /// Runs `operation` with a valid session, creating one first if there's
     /// no unexpired session, or retrying once with a fresh session if the
-    /// API rejects the current one.
+    /// API rejects the current one. Other failures — network errors, rate
+    /// limits — propagate without touching the session.
     private func withSession<Value: Sendable>(
-        _ operation: (LibreAuthentication) async throws -> Value
+        _ operation: (LibreSession) async throws -> Value
     ) async throws -> Value {
-        if let authentication, !authentication.isExpired {
+        if let session, !session.isExpired {
             do {
-                return try await operation(authentication)
+                return try await operation(session)
             } catch let error as LibreError where error.isAuthenticationFailure {
                 // Fall through and retry with a fresh session.
             }
@@ -237,14 +245,14 @@ public actor LibreClient {
 
     private func get<Response: Decodable & Sendable>(
         endpoint: String,
-        authentication: LibreAuthentication
+        session: LibreSession
     ) async throws -> LibreResponse<Response> {
         try await send(
             method: "GET",
             endpoint: endpoint,
             body: Optional<String>.none,
-            token: authentication.token,
-            accountIDHash: authentication.hashedUserID
+            token: session.token,
+            accountIDHash: session.hashedUserID
         )
     }
 
@@ -291,7 +299,7 @@ public actor LibreClient {
             request.httpBody = try JSONEncoder().encode(body)
         }
 
-        let (data, urlResponse) = try await URLSession.shared.data(for: request)
+        let (data, urlResponse) = try await transport.data(for: request)
         let httpResponse = HTTPResponseMetadata(response: urlResponse)
 
         // An empty 2xx body means an empty result — notably, no connections.

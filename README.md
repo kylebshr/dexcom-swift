@@ -8,9 +8,11 @@ The package vends three libraries:
 |---------|---------|
 | `Dexcom` | Dexcom Share API client |
 | `Libre` | LibreLinkUp API client |
-| `CGMKit` | Shared vendor-neutral types (`GlucoseReading`, `TrendDirection`, `GlucoseFormatter`) |
+| `CGMKit` | Shared vendor-neutral types |
 
-`Dexcom` and `Libre` both re-export `CGMKit`, so importing either is enough. Both clients return the same `GlucoseReading` type, so everything downstream of the client is vendor-agnostic.
+`Dexcom` and `Libre` both re-export `CGMKit`, so importing either is enough.
+
+Both clients share the same design: they return the same `GlucoseReading` type and conform to `GlucoseClient`, so everything downstream of the client is vendor-agnostic; each has a `Codable` session value (`DexcomSession` / `LibreSession`) to persist and pass back on the next launch; and an `onSessionChange` callback reports new sessions as they're created so persistence stays up to date. Sessions are recreated automatically when they're missing or rejected — but never in response to rate limiting or network failures, which re-authenticating can't fix.
 
 ## Dexcom
 
@@ -20,18 +22,16 @@ import Dexcom
 let client = DexcomClient(
     username: "user@example.com",
     password: "password",
-    accountLocation: .usa
+    existingSession: storedSession,  // from a previous onSessionChange
+    accountLocation: .usa,
+    onSessionChange: { storeSession($0) }
 )
-
-// Cache these to skip authentication on future launches, then pass them to
-// init(username:password:existingAccountID:existingSessionID:accountLocation:).
-let (accountID, sessionID) = try await client.createSession()
 
 let readings = try await client.getGlucoseReadings()
 let latest = try await client.getLatestGlucoseReading()
 ```
 
-Requires a Dexcom Share account with at least one follower.
+Requires a Dexcom Share account with at least one follower. New readings arrive every 5 minutes.
 
 ## Libre
 
@@ -40,34 +40,33 @@ import Libre
 
 let client = LibreClient(
     email: "user@example.com",
-    password: "password"
+    password: "password",
+    existingSession: storedSession,  // from a previous onSessionChange
+    onSessionChange: { storeSession($0) }
 )
-
-// Persist this (it's Codable) to skip logging in on future launches, then
-// pass it back via init(email:password:existingAuthentication:...).
-// Tokens are long-lived, typically months.
-let authentication = try await client.createSession()
 
 // ~12 hours of history at 15-minute granularity, plus the latest reading.
 let readings = try await client.getGlucoseReadings()
 let latest = try await client.getLatestGlucoseReading()
 ```
 
-Readings come from LibreLinkUp's sharing feature, so the credentials are for a [LibreLinkUp](https://www.librelinkup.com) account that follows the patient — to read your own data, create a LibreLinkUp account and invite it from the Libre app. If the account follows multiple patients, list them with `getConnections()` and pass the chosen `patientID` to the client.
+Readings come from LibreLinkUp's sharing feature, so the credentials are for a [LibreLinkUp](https://www.librelinkup.com) account that follows the patient — to read your own data, create a LibreLinkUp account and invite it from the Libre app. By default the account's first connection is used; if it follows multiple patients, list them with `getConnections()` and choose with `setPatientID(_:)` (the choice is persisted on `LibreSession`).
 
 Notes on the LibreLinkUp API:
 
-- It's unofficial and version-gated: every request sends a `version` header, and Abbott occasionally rejects old versions. Pass a newer `version` to `LibreClient(email:password:version:)` if the default stops working.
-- Regional accounts are handled automatically — logging in follows the API's regional redirect, and the resolved region is stored on the returned `LibreAuthentication`.
+- It's unofficial and version-gated: every request sends a `version` header, and Abbott occasionally rejects old versions. Pass a newer `version` to the initializer if the default stops working.
+- Regional accounts are handled automatically — logging in follows the API's regional redirect, and the resolved region is stored on the returned `LibreSession`.
 - Updated terms-of-use and privacy-policy prompts are accepted automatically during login.
 
-## Formatting
+## CGMKit
+
+`GlucoseReading` (value in mg/dL, trend, date), `TrendDirection`, and `GlucoseFormatter`:
 
 ```swift
-import CGMKit  // or Dexcom, or Libre
-
 reading.value.formatted(.glucose(.mgdl))   // "104"
 reading.value.formatted(.glucose(.mmolL))  // "5.8"
 ```
 
 Out-of-range readings (below 40 or above 400 mg/dL) format as "Low"/"Hi" by default; pass `usesOutOfRangeText: false` for numbers.
+
+`GlucoseClient` is the vendor-neutral interface both clients conform to — write caching layers, mocks, and UI against it. `HTTPTransport` abstracts the network (with `URLSessionTransport` as the default) so requests can be stubbed in tests or routed through a proxy.
